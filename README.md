@@ -81,7 +81,7 @@ flowchart LR
 ### 安装
 
 ```powershell
-git clone <your-repo-url> AI4Mooney
+git clone https://github.com/blackwhitecatz/AI4Mooney AI4Mooney
 cd AI4Mooney
 
 python -m venv .venv
