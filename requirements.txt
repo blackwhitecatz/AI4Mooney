@@ -1,0 +1,6 @@
+# Versions verified on Python 3.11 (2026-12)
+fastapi==0.169.1
+uvicorn==0.58.0
+httpx==0.29.0
+python-dotenv==1.2.5
+pytest==9.2.0

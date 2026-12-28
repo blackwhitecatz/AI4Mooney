@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
+  <title>AI4Mooney · AI 虚拟盘做T实验室</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script defer src="/static/vendor/echarts.min.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="30" height="30" fill="none">
+            <path d="M5 24V9.5L12 19l4-6 4 6 7-9.5V24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M5 27h22" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity=".55"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>AI4Mooney</h1>
+          <p>AI 虚拟盘 · 长期底仓做T实验</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="run-badge" class="run-badge idle" title="每日任务最近一次运行状态">尚未运行</span>
+        <button id="btn-manage" class="btn ghost" type="button">观察池管理</button>
+        <button id="btn-run" class="btn primary" type="button">运行今日 AI 决策</button>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <div id="banner" class="banner hidden"></div>
+
+      <section class="stats" aria-label="账户概览">
+        <div class="stat">
+          <span class="stat-label">总资产</span>
+          <strong id="s-equity" class="num">—</strong>
+          <small id="s-nav">—</small>
+        </div>
+        <div class="stat">
+          <span class="stat-label">可用现金</span>
+          <strong id="s-cash" class="num">—</strong>
+          <small id="s-cash-sub">—</small>
+        </div>
+        <div class="stat">
+          <span class="stat-label">累计收益</span>
+          <strong id="s-pnl" class="num">—</strong>
+          <small id="s-pnl-sub">—</small>
+        </div>
+        <div class="stat">
+          <span class="stat-label">当前回撤</span>
+          <strong id="s-dd" class="num">—</strong>
+          <small id="s-dd-sub">—</small>
+        </div>
+      </section>
+
+      <section class="grid grid-2">
+        <div class="card card-watch">
+          <div class="card-head">
+            <h2>观察池</h2>
+            <span id="watch-count" class="muted">—</span>
+            <span class="hint">数量 1–5 只 · 点击切换行情</span>
+          </div>
+          <div id="watchlist" class="watchlist"></div>
+        </div>
+        <div class="card card-decisions">
+          <div class="card-head">
+            <h2>今日 AI 决策</h2>
+            <span id="run-time" class="muted"></span>
+          </div>
+          <div id="decisions" class="decisions"></div>
+        </div>
+      </section>
+
+      <section class="grid grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h2 id="kline-title">行情</h2>
+            <div class="chart-controls" id="chart-days">
+              <button type="button" data-days="90">90日</button>
+              <button type="button" data-days="180" class="active">180日</button>
+              <button type="button" data-days="365">365日</button>
+            </div>
+          </div>
+          <div id="kline" class="chart kline"></div>
+          <div id="kline-empty" class="chart-empty hidden">暂无行情数据</div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>净值曲线</h2>
+            <span class="muted">每个交易日收盘后更新</span>
+          </div>
+          <div id="equity-chart" class="chart"></div>
+          <div id="equity-empty" class="chart-empty hidden">尚无净值快照，首次运行每日任务后生成</div>
+        </div>
+      </section>
+
+      <section class="grid grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h2>订单与成交</h2>
+            <span class="muted">T+1 · 信号次日开盘虚拟成交</span>
+          </div>
+          <div class="subhead">待执行订单</div>
+          <div id="orders" class="orders"></div>
+          <div class="subhead">最近成交</div>
+          <div id="trades" class="trades"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>风控与运行设置</h2>
+            <span class="muted">修改即时生效</span>
+          </div>
+          <form id="risk-form" class="risk-form" autocomplete="off">
+            <div class="field">
+              <label for="risk-max_position_pct">单只最大仓位 <span>%</span></label>
+              <input id="risk-max_position_pct" name="max_position_pct" type="number" step="1" min="5" max="100" />
+            </div>
+            <div class="field">
+              <label for="risk-max_trade_pct">单笔最大交易 <span>%</span></label>
+              <input id="risk-max_trade_pct" name="max_trade_pct" type="number" step="1" min="1" max="100" />
+            </div>
+            <div class="field">
+              <label for="risk-min_cash_pct">最低现金比例 <span>%</span></label>
+              <input id="risk-min_cash_pct" name="min_cash_pct" type="number" step="1" min="0" max="90" />
+            </div>
+            <div class="field">
+              <label for="risk-max_drawdown_pct">组合最大回撤线 <span>%</span></label>
+              <input id="risk-max_drawdown_pct" name="max_drawdown_pct" type="number" step="1" min="1" max="90" />
+            </div>
+            <div class="field">
+              <label for="risk-stop_loss_pct">个股止损线 <span>%</span></label>
+              <input id="risk-stop_loss_pct" name="stop_loss_pct" type="number" step="1" min="0" max="90" />
+            </div>
+            <div class="field">
+              <label for="risk-take_profit_pct">个股止盈线 <span>%</span></label>
+              <input id="risk-take_profit_pct" name="take_profit_pct" type="number" step="1" min="0" max="300" />
+            </div>
+            <div class="form-foot">
+              <span class="muted small">单只仓位 / 单笔交易 / 现金下限 / 回撤线为百分比；止损或止盈填 0 表示关闭。</span>
+              <button type="submit" class="btn small primary">保存风控</button>
+            </div>
+          </form>
+          <div class="divider"></div>
+          <div class="time-row">
+            <div class="field">
+              <label for="run-time-input">每日运行时间（工作日）</label>
+              <input id="run-time-input" type="time" />
+            </div>
+            <button id="btn-save-time" class="btn small" type="button">保存时间</button>
+          </div>
+          <div id="scheduler-note" class="note"></div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <p>AI4Mooney 是研究与教学用途的虚拟盘：不连接任何券商账户、不下真实订单。AI 决策与评分不构成投资建议，历史模拟表现不代表未来收益。</p>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 观察池引导 / 管理 -->
+  <div id="onboarding" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 id="onboard-title">建立你的观察池</h2>
+          <p id="onboard-subtitle" class="modal-sub">先选 1–5 只股票。系统会评估它们的“做T适配度”，AI 每天收盘后给出加仓、减仓或持有的虚拟盘决策，次一交易日开盘成交。</p>
+        </div>
+        <button id="onboard-close" class="icon-btn hidden" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="selected-bar">
+        <span class="selected-label">已选观察池 <strong id="selected-count">0</strong> / 5</span>
+        <div id="selected-chips" class="chips"></div>
+      </div>
+
+      <div class="tabs" id="onboard-tabs">
+        <button class="tab active" type="button" data-tab="idea">我有想法</button>
+        <button class="tab" type="button" data-tab="sector">按板块选股</button>
+        <button class="tab" type="button" data-tab="default">默认组合</button>
+      </div>
+
+      <div id="tab-idea" class="tab-panel">
+        <div class="search-row">
+          <input id="search-input" type="text" placeholder="输入代码或名称搜索，如 600036、招商银行" autocomplete="off" />
+          <button id="search-btn" class="btn small primary" type="button">搜索</button>
+        </div>
+        <p class="tab-hint" id="idea-hint">常用候选（支持 6 位代码或名称）</p>
+        <div id="search-results" class="result-grid"></div>
+      </div>
+
+      <div id="tab-sector" class="tab-panel hidden">
+        <p class="tab-hint">选择你感兴趣的板块（可多选），系统用近 3 年日线评估做T适配度，再从中挑 1–5 只合适的标的。</p>
+        <div id="sector-chips" class="chips sector-chips"></div>
+        <div class="panel-actions">
+          <button id="btn-score" class="btn small primary" type="button">评估所选板块</button>
+          <span id="score-status" class="muted small"></span>
+        </div>
+        <div id="sector-results" class="result-grid"></div>
+      </div>
+
+      <div id="tab-default" class="tab-panel hidden">
+        <p class="tab-hint">没有明确想法？采用默认组合：覆盖银行、家电、能源资源、保险券商的 5 只行业龙头。稍后也可以在“观察池管理”里替换。</p>
+        <div id="default-results" class="result-grid"></div>
+        <div class="panel-actions">
+          <button id="btn-adopt-default" class="btn small primary" type="button">评估并采用默认组合</button>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <span id="onboard-hint" class="muted small"></span>
+        <button id="onboard-done" class="btn primary" type="button">完成，进入仪表盘</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 决策详情 -->
+  <div id="detail-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="modal modal-detail">
+      <div class="modal-head">
+        <div>
+          <h2 id="detail-title">决策详情</h2>
+          <p id="detail-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="detail-close" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>
