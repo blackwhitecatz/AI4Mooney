@@ -16,18 +16,18 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Callable
 
 from app.broker import account_state, execute_pending_orders, get_positions, save_equity_snapshot
-from app.config import Settings
+from app.config import DEFAULT_RUN_TIME, EARLIEST_DAILY_RUN_TIME, Settings
 from app.data.hithink import HithinkClient, history_window
-from app.db import get_account, get_active_stocks, get_risk_settings, prune_old_data
+from app.db import get_account, get_active_stocks, get_risk_settings, get_setting, prune_old_data
 from app.risk import RiskParams, forced_exit_reason, validate_decision
 from app.scoring.tscore import ScoringError, score_bars
 from app.services import save_bars, save_score
 from app.strategy.deepseek import DeepSeekAdvisor, StrategyError
-from app.utils import iso_now, today_cst
+from app.utils import CST, iso_now, now_cst
 
 log = logging.getLogger("ai4mooney.jobs")
 
@@ -68,6 +68,44 @@ def _build_position_payload(pos_row: Any, price: float, total_equity: float) -> 
     }
 
 
+def _time_gate_message(conn: Any, settings: Settings, target_day: date, now: datetime) -> str | None:
+    """Block same-day runs before the close is final (Beijing time)."""
+    if target_day != now.date():
+        return None
+    configured = str(get_setting(conn, "run_time", settings.run_time or DEFAULT_RUN_TIME) or DEFAULT_RUN_TIME)
+    earliest = max(configured, EARLIEST_DAILY_RUN_TIME)
+    now_hhmm = now.strftime("%H:%M")
+    if now_hhmm < earliest:
+        return (
+            f"未到运行时间：当日任务最早可在北京时间 {earliest} 运行（当前 {now_hhmm}，北京时间）；"
+            "盘中行情未收盘，不生成决策。"
+        )
+    return None
+
+
+def _rollback_ai_decisions(conn: Any, decision_ids: list[int]) -> None:
+    """Remove AI decisions (and their still-pending orders) from a failed AI phase."""
+    if not decision_ids:
+        return
+    try:
+        for decision_id in decision_ids:
+            orders = conn.execute(
+                "SELECT id, status FROM orders WHERE decision_id = ?", (decision_id,)
+            ).fetchall()
+            if any(o["status"] != "pending" for o in orders):
+                log.warning("skip rollback of decision %s: order already processed", decision_id)
+                continue
+            for order in orders:
+                conn.execute("DELETE FROM orders WHERE id = ?", (order["id"],))
+            conn.execute(
+                "DELETE FROM decisions WHERE id = ? AND source = 'ai'", (decision_id,)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        log.exception("failed to roll back partial AI decisions")
+
+
 def run_daily_job(
     conn: Any,
     settings: Settings,
@@ -77,8 +115,14 @@ def run_daily_job(
     advisor_factory: Callable[[], Any] | None = None,
     hithink_factory: Callable[[], Any] | None = None,
     sleep_seconds: float = 0.0,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    today = today_cst()
+    now = now or now_cst()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=CST)
+    else:
+        now = now.astimezone(CST)
+    today = now.date()
     target = trade_date or today.isoformat()
     try:
         target_day = date.fromisoformat(target)
@@ -94,6 +138,9 @@ def run_daily_job(
             "run_date": target,
             "message": "该日每日任务已成功完成；如需重跑请使用强制运行",
         }
+    gate_message = _time_gate_message(conn, settings, target_day, now)
+    if gate_message is not None:
+        return {"status": "skipped", "run_date": target, "message": gate_message}
     if existing is None:
         conn.execute(
             "INSERT INTO runs(run_date, kind, status, started_at) VALUES (?, 'daily', 'running', ?)",
@@ -250,100 +297,110 @@ def run_daily_job(
 
         ai_decisions = 0
         action_counts = {"buy": 0, "sell": 0, "hold": 0}
+        new_ai_decision_ids: list[int] = []
 
-        for stock in stocks:
-            code = stock["thscode"]
-            bar = bars_today.get(code)
-            if bar is None:
-                continue  # suspended / no bar today -> no decision
-            already = conn.execute(
-                "SELECT 1 FROM decisions WHERE thscode = ? AND signal_date = ?", (code, target)
-            ).fetchone()
-            if already is not None:
-                continue
-            bars = bars_by_code[code]
-            price = float(bar["close"])
-            state = account_state(conn, account_id, prices)
-            risk_off = state["drawdown"] >= params.max_drawdown_pct
-            pos_row = conn.execute(
-                "SELECT * FROM positions WHERE account_id = ? AND thscode = ? AND shares > 0",
-                (account_id, code),
-            ).fetchone()
-            held = int(pos_row["shares"]) if pos_row is not None else 0
-            position_payload = _build_position_payload(pos_row, price, state["total_equity"])
+        try:
+            for stock in stocks:
+                code = stock["thscode"]
+                bar = bars_today.get(code)
+                if bar is None:
+                    continue  # suspended / no bar today -> no decision
+                already = conn.execute(
+                    "SELECT 1 FROM decisions WHERE thscode = ? AND signal_date = ?", (code, target)
+                ).fetchone()
+                if already is not None:
+                    continue
+                bars = bars_by_code[code]
+                price = float(bar["close"])
+                state = account_state(conn, account_id, prices)
+                risk_off = state["drawdown"] >= params.max_drawdown_pct
+                pos_row = conn.execute(
+                    "SELECT * FROM positions WHERE account_id = ? AND thscode = ? AND shares > 0",
+                    (account_id, code),
+                ).fetchone()
+                held = int(pos_row["shares"]) if pos_row is not None else 0
+                position_payload = _build_position_payload(pos_row, price, state["total_equity"])
 
-            news: list[dict[str, Any]] = []
-            if fetch_news:
-                try:
-                    news = hithink.stock_news(code, 5) or []
-                except Exception as exc:
-                    log.warning("news fetch failed for %s: %s", code, exc)
-                    news = []
+                news: list[dict[str, Any]] = []
+                if fetch_news:
+                    try:
+                        news = hithink.stock_news(code, 5) or []
+                    except Exception as exc:
+                        log.warning("news fetch failed for %s: %s", code, exc)
+                        news = []
 
-            if advisor is None:
-                advisor = advisor_factory()
                 if advisor is None:
-                    raise DailyJobError("AI 策略未配置")
-            stock_payload = {"thscode": code, "name": stock["name"], "sector": stock["sector"]}
-            state_payload = {**state, "risk_off": risk_off}
+                    advisor = advisor_factory()
+                    if advisor is None:
+                        raise DailyJobError("AI 策略未配置")
+                stock_payload = {"thscode": code, "name": stock["name"], "sector": stock["sector"]}
+                state_payload = {**state, "risk_off": risk_off}
+                try:
+                    decision = advisor.decide(
+                        stock_payload, bars[-260:], position_payload, state_payload, params.as_dict(), news
+                    )
+                except StrategyError as exc:
+                    raise DailyJobError(f"AI 决策失败（{code}）：{exc}") from exc
+                except Exception as exc:
+                    raise DailyJobError(f"AI 决策失败（{code}）：{exc}") from exc
+
+                action = decision["action"]
+                quantity = int(decision["quantity"])
+                action_counts[action] = action_counts.get(action, 0) + 1
+                ai_decisions += 1
+                cur = conn.execute(
+                    "INSERT INTO decisions(account_id, thscode, stock_name, signal_date, action, quantity, reason, "
+                    "confidence, invalidation, model, source, prompt_version, input_json, raw_response, status, "
+                    "risk_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, 'recorded', '', ?)",
+                    (
+                        account_id,
+                        code,
+                        stock["name"],
+                        target,
+                        action,
+                        quantity,
+                        decision.get("reason", ""),
+                        decision.get("confidence", 0.0),
+                        decision.get("invalidation", ""),
+                        decision.get("model", settings.deepseek_model),
+                        decision.get("prompt_version", ""),
+                        json.dumps(decision.get("input_summary"), ensure_ascii=False, default=str),
+                        decision.get("raw_response"),
+                        iso_now(),
+                    ),
+                )
+                decision_id = int(cur.lastrowid)
+                new_ai_decision_ids.append(decision_id)
+
+                if action in ("buy", "sell"):
+                    checked = validate_decision(
+                        action, quantity, price, held, state["cash"], state["total_equity"], risk_off, params
+                    )
+                    if checked["allowed"]:
+                        order_id = _record_order(
+                            conn, account_id, code, action, checked["quantity"], target, decision_id
+                        )
+                        conn.execute(
+                            "UPDATE decisions SET status = 'order_created', risk_note = ?, order_id = ? WHERE id = ?",
+                            (checked.get("note") or "", order_id, decision_id),
+                        )
+                        orders_created += 1
+                    else:
+                        conn.execute(
+                            "UPDATE decisions SET status = 'rejected_by_risk', risk_note = ? WHERE id = ?",
+                            (checked.get("note", ""), decision_id),
+                        )
+                conn.commit()
+
+                if sleep_seconds > 0:
+                    time.sleep(sleep_seconds)
+        except Exception:
             try:
-                decision = advisor.decide(
-                    stock_payload, bars[-260:], position_payload, state_payload, params.as_dict(), news
-                )
-            except StrategyError as exc:
-                raise DailyJobError(f"AI 决策失败（{code}）：{exc}") from exc
-            except Exception as exc:
-                raise DailyJobError(f"AI 决策失败（{code}）：{exc}") from exc
-
-            action = decision["action"]
-            quantity = int(decision["quantity"])
-            action_counts[action] = action_counts.get(action, 0) + 1
-            ai_decisions += 1
-            cur = conn.execute(
-                "INSERT INTO decisions(account_id, thscode, stock_name, signal_date, action, quantity, reason, "
-                "confidence, invalidation, model, source, prompt_version, input_json, raw_response, status, "
-                "risk_note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai', ?, ?, ?, 'recorded', '', ?)",
-                (
-                    account_id,
-                    code,
-                    stock["name"],
-                    target,
-                    action,
-                    quantity,
-                    decision.get("reason", ""),
-                    decision.get("confidence", 0.0),
-                    decision.get("invalidation", ""),
-                    decision.get("model", settings.deepseek_model),
-                    decision.get("prompt_version", ""),
-                    json.dumps(decision.get("input_summary"), ensure_ascii=False, default=str),
-                    decision.get("raw_response"),
-                    iso_now(),
-                ),
-            )
-            decision_id = int(cur.lastrowid)
-
-            if action in ("buy", "sell"):
-                checked = validate_decision(
-                    action, quantity, price, held, state["cash"], state["total_equity"], risk_off, params
-                )
-                if checked["allowed"]:
-                    order_id = _record_order(
-                        conn, account_id, code, action, checked["quantity"], target, decision_id
-                    )
-                    conn.execute(
-                        "UPDATE decisions SET status = 'order_created', risk_note = ?, order_id = ? WHERE id = ?",
-                        (checked.get("note") or "", order_id, decision_id),
-                    )
-                    orders_created += 1
-                else:
-                    conn.execute(
-                        "UPDATE decisions SET status = 'rejected_by_risk', risk_note = ? WHERE id = ?",
-                        (checked.get("note", ""), decision_id),
-                    )
-            conn.commit()
-
-            if sleep_seconds > 0:
-                time.sleep(sleep_seconds)
+                conn.rollback()
+            except Exception:
+                pass
+            _rollback_ai_decisions(conn, new_ai_decision_ids)
+            raise
 
         summary = {
             "run_date": target,

@@ -232,3 +232,26 @@ def test_dashboard_and_export(conn):
     assert bundle["account"] == data["account"]
     assert bundle["watchlist"][0]["thscode"] == "600036.SH"
     assert set(bundle) >= {"meta", "account", "risk", "watchlist", "equity", "decisions", "orders", "trades"}
+
+
+def test_dashboard_watchlist_position_shows_value_and_weight(conn):
+    add_to_watchlist(conn, "600036.SH")
+    bars = make_bars(160, end="2026-12-26")
+    save_bars(conn, "600036.SH", bars)
+    conn.execute("UPDATE accounts SET cash = 190000 WHERE id = 1")
+    conn.execute(
+        "INSERT INTO positions(account_id, thscode, shares, avg_cost, opened_at, updated_at) "
+        "VALUES (1, '600036.SH', 100, ?, ?, ?)",
+        (10.0, "2026-12-26T15:10:00+08:00", "2026-12-26T15:10:00+08:00"),
+    )
+    conn.commit()
+    price = bars[-1]["close"]
+    equity = 190000 + 100 * price
+    data = dashboard_data(conn)
+    pos = data["watchlist"][0]["position"]
+    assert pos is not None
+    assert pos["shares"] == 100
+    assert pos["avg_cost"] == 10.0
+    assert pos["market_value"] == pytest.approx(100 * price, abs=0.02)
+    assert pos["weight"] == pytest.approx(100 * price / equity, abs=1e-4)
+    assert pos["pnl"] == pytest.approx(100 * (price - 10.0), abs=0.02)

@@ -160,13 +160,17 @@ class DeepSeekAdvisor:
         model: str = "deepseek-flash",
         base_url: str = "https://api.deepseek.com",
         timeout: float = 90.0,
-        max_retries: int = 2,
+        max_retries: int = 3,
+        output_retries: int = 2,
+        retry_delay: float = 1.5,
     ) -> None:
         if not api_key:
             raise StrategyError("未配置 DEEPSEEK_API_KEY，请检查本地 .env 或环境变量")
         self.api_key = api_key
         self.model = model
         self.max_retries = max_retries
+        self.output_retries = max(0, int(output_retries))
+        self.retry_delay = max(0.0, float(retry_delay))
         self._http = httpx.Client(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -187,11 +191,11 @@ class DeepSeekAdvisor:
             "model": self.model,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 800,
+            "max_tokens": 1024,
             "response_format": {"type": "json_object"},
             "stream": False,
         }
-        delay = 1.5
+        delay = self.retry_delay
         last_error: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
             try:
@@ -199,13 +203,15 @@ class DeepSeekAdvisor:
             except httpx.HTTPError as exc:
                 last_error = exc
                 log.warning("deepseek network error (attempt %s/%s): %s", attempt, self.max_retries, exc)
-                time.sleep(delay)
-                delay *= 2
+                if attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
                 continue
             if resp.status_code in (429, 500, 502, 503, 504):
                 last_error = StrategyError(f"DeepSeek HTTP {resp.status_code}: {resp.text[:200]}")
-                time.sleep(delay)
-                delay *= 2
+                if attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
                 continue
             if resp.status_code != 200:
                 message = resp.text[:300]
@@ -216,13 +222,32 @@ class DeepSeekAdvisor:
                 raise StrategyError(f"DeepSeek 调用失败（HTTP {resp.status_code}）: {message}")
             try:
                 data = resp.json()
-                content = data["choices"][0]["message"]["content"]
-            except (ValueError, KeyError, IndexError, TypeError) as exc:
-                raise StrategyError(f"DeepSeek 响应格式异常: {str(resp.text)[:200]}") from exc
-            if not content:
-                raise StrategyError("DeepSeek 返回了空内容")
+                choice = data["choices"][0]
+                content = choice["message"]["content"]
+                finish_reason = choice.get("finish_reason")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                last_error = StrategyError(f"DeepSeek 响应格式异常: {str(resp.text)[:200]}")
+                log.warning("deepseek malformed response (attempt %s/%s): %s", attempt, self.max_retries, exc)
+                if attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
+                continue
+            if not content or not str(content).strip():
+                last_error = StrategyError("DeepSeek 返回了空内容")
+                log.warning("deepseek empty content (attempt %s/%s)", attempt, self.max_retries)
+                if attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
+                continue
+            if finish_reason == "length":
+                last_error = StrategyError("DeepSeek 输出因长度限制被截断（finish_reason=length）")
+                log.warning("deepseek output truncated (attempt %s/%s)", attempt, self.max_retries)
+                if attempt < self.max_retries:
+                    time.sleep(delay)
+                    delay *= 2
+                continue
             return str(content)
-        raise StrategyError(f"DeepSeek 调用失败（已重试 {self.max_retries} 次）: {last_error}")
+        raise StrategyError(f"DeepSeek 调用失败（已尝试 {self.max_retries} 次）: {last_error}")
 
     def decide(
         self,
@@ -238,18 +263,46 @@ class DeepSeekAdvisor:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
-        raw = self._chat(messages)
-        try:
-            parsed = safe_json_loads(raw)
-        except Exception as exc:
-            raise StrategyError(f"模型输出无法解析为 JSON: {raw[:160]}") from exc
-        decision = normalize_decision(parsed)
-        decision.update(
-            {
-                "raw_response": raw,
-                "model": self.model,
-                "input_summary": payload,
-                "prompt_version": PROMPT_VERSION,
-            }
-        )
-        return decision
+        attempts = self.output_retries + 1
+        for attempt in range(1, attempts + 1):
+            raw = self._chat(messages)
+            try:
+                parsed = safe_json_loads(raw)
+                decision = normalize_decision(parsed)
+            except Exception as exc:
+                log.warning(
+                    "deepseek unusable output (attempt %s/%s): %s | raw=%r",
+                    attempt, attempts, exc, raw[:160],
+                )
+                if attempt >= attempts:
+                    if isinstance(exc, (json.JSONDecodeError, ValueError)) and not isinstance(exc, StrategyError):
+                        raise StrategyError(f"模型输出无法解析为 JSON: {raw[:160]}") from exc
+                    if isinstance(exc, StrategyError) and "无法解析" in str(exc):
+                        raise
+                    if isinstance(exc, StrategyError):
+                        raise StrategyError(f"模型输出不可用: {exc}") from exc
+                    raise StrategyError(f"模型输出无法解析为 JSON: {raw[:160]}") from exc
+                if self.retry_delay > 0:
+                    time.sleep(self.retry_delay * attempt)
+                messages = messages + [
+                    {"role": "assistant", "content": raw[:2000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            "上一条回复不可用。请重新只输出一个完整、合法的 JSON 对象，"
+                            "不要 markdown 代码块或额外文字；字段为 action、quantity、confidence、"
+                            "reason、invalidation。"
+                        ),
+                    },
+                ]
+                continue
+            decision.update(
+                {
+                    "raw_response": raw,
+                    "model": self.model,
+                    "input_summary": payload,
+                    "prompt_version": PROMPT_VERSION,
+                }
+            )
+            return decision
+        raise StrategyError("模型未返回有效决策")

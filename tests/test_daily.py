@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 
+from app.db import set_setting
 from app.jobs.daily import DailyJobError, run_daily_job
 from app.services import add_to_watchlist
+from app.strategy.deepseek import StrategyError
+from app.utils import CST
 from tests.helpers import FakeAdvisor, FakeHithink, bars_until, series_bars
 
 CODES = ["600036.SH", "000333.SZ"]
+NOW = datetime(2026, 12, 29, 15, 30, tzinfo=CST)
 
 
 def total_series():
@@ -36,7 +42,7 @@ def test_daily_full_cycle_buy_execute_stop_loss_and_sell(conn, settings):
     adv1 = FakeAdvisor({"600036.SH": {"action": "buy", "quantity": 500}})
     r1 = run_daily_job(
         conn, settings, trade_date=day1, fetch_news=True,
-        advisor_factory=lambda: adv1, hithink_factory=lambda: hk1,
+        advisor_factory=lambda: adv1, hithink_factory=lambda: hk1, now=NOW,
     )
     assert r1["status"] == "success"
     s1 = r1["summary"]
@@ -69,7 +75,7 @@ def test_daily_full_cycle_buy_execute_stop_loss_and_sell(conn, settings):
     assert conn.execute("SELECT COUNT(*) AS n FROM scores WHERE asof_date = ?", (day1,)).fetchone()["n"] == 2
 
     # a second run on the same day is a no-op unless forced
-    again = run_daily_job(conn, settings, trade_date=day1)
+    again = run_daily_job(conn, settings, trade_date=day1, now=NOW)
     assert again["status"] == "skipped" and "成功完成" in again["message"]
     assert conn.execute("SELECT COUNT(*) AS n FROM decisions").fetchone()["n"] == 2
 
@@ -79,7 +85,7 @@ def test_daily_full_cycle_buy_execute_stop_loss_and_sell(conn, settings):
     adv2 = FakeAdvisor()
     r2 = run_daily_job(
         conn, settings, trade_date=day2, fetch_news=False,
-        advisor_factory=lambda: adv2, hithink_factory=lambda: hk2,
+        advisor_factory=lambda: adv2, hithink_factory=lambda: hk2, now=NOW,
     )
     assert r2["status"] == "success"
     s2 = r2["summary"]
@@ -105,7 +111,7 @@ def test_daily_full_cycle_buy_execute_stop_loss_and_sell(conn, settings):
     adv3 = FakeAdvisor()
     r3 = run_daily_job(
         conn, settings, trade_date=day3, fetch_news=False,
-        advisor_factory=lambda: adv3, hithink_factory=lambda: hk3,
+        advisor_factory=lambda: adv3, hithink_factory=lambda: hk3, now=NOW,
     )
     assert r3["status"] == "success"
     s3 = r3["summary"]
@@ -131,7 +137,7 @@ def test_daily_full_cycle_buy_execute_stop_loss_and_sell(conn, settings):
     adv4 = FakeAdvisor()
     r4 = run_daily_job(
         conn, settings, trade_date=day4, fetch_news=False,
-        advisor_factory=lambda: adv4, hithink_factory=lambda: hk4,
+        advisor_factory=lambda: adv4, hithink_factory=lambda: hk4, now=NOW,
     )
     assert r4["status"] == "success"
     s4 = r4["summary"]
@@ -156,7 +162,7 @@ def test_daily_skips_when_no_bar_for_target_date(conn, settings):
     target = "2026-12-26"  # Saturday
     result = run_daily_job(
         conn, settings, trade_date=target,
-        advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+        advisor_factory=lambda: adv, hithink_factory=lambda: hk, now=NOW,
     )
     assert result["status"] == "skipped"
     assert "非交易日" in result["message"]
@@ -173,7 +179,7 @@ def test_daily_without_hithink_key_fails_cleanly(conn, settings):
     add_to_watchlist(conn, "600036.SH")
     target = "2026-12-25"
     with pytest.raises(DailyJobError, match="HITHINK_FINANCE_API_KEY"):
-        run_daily_job(conn, settings, trade_date=target)
+        run_daily_job(conn, settings, trade_date=target, now=NOW)
     row = conn.execute("SELECT * FROM runs WHERE run_date = ?", (target,)).fetchone()
     assert row["status"] == "failed"
     assert "HITHINK_FINANCE_API_KEY" in row["message"]
@@ -189,7 +195,7 @@ def test_daily_ai_failure_marks_run_failed_and_closes_clients(conn, settings):
     with pytest.raises(DailyJobError, match="模拟 AI 故障"):
         run_daily_job(
             conn, settings, trade_date=target,
-            advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+            advisor_factory=lambda: adv, hithink_factory=lambda: hk, now=NOW,
         )
     row = conn.execute("SELECT * FROM runs WHERE run_date = ?", (target,)).fetchone()
     assert row["status"] == "failed"
@@ -201,6 +207,97 @@ def test_daily_ai_failure_marks_run_failed_and_closes_clients(conn, settings):
 def test_daily_empty_watchlist_fails(conn, settings):
     target = "2026-12-25"
     with pytest.raises(DailyJobError, match="观察池为空"):
-        run_daily_job(conn, settings, trade_date=target)
+        run_daily_job(conn, settings, trade_date=target, now=NOW)
     row = conn.execute("SELECT * FROM runs WHERE run_date = ?", (target,)).fetchone()
     assert row["status"] == "failed"
+
+
+def test_daily_blocks_intraday_same_day_run(conn, settings):
+    add_to_watchlist(conn, "600036.SH")
+    series = series_bars(start="2026-01-05", end="2026-12-31")
+    target = "2026-12-29"
+    hk = FakeHithink({"600036.SH": bars_until(series, target)})
+    adv = FakeAdvisor()
+    early = datetime(2026, 12, 29, 14, 39, tzinfo=CST)
+    result = run_daily_job(
+        conn, settings, trade_date=target, now=early,
+        advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+    )
+    assert result["status"] == "skipped"
+    assert "未到运行时间" in result["message"]
+    assert "15:10" in result["message"] and "14:39" in result["message"]
+    assert hk.history_calls == [] and adv.calls == []
+    assert conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM decisions").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"] == 0
+
+
+def test_daily_time_gate_honors_configured_time(conn, settings):
+    add_to_watchlist(conn, "600036.SH")
+    set_setting(conn, "run_time", "16:00")
+    conn.commit()
+    series = series_bars(start="2026-01-05", end="2026-12-31")
+    target = "2026-12-25"
+    hk = FakeHithink({"600036.SH": bars_until(series, target)})
+    adv = FakeAdvisor()
+    early = datetime(2026, 12, 25, 15, 30, tzinfo=CST)
+    result = run_daily_job(
+        conn, settings, trade_date=target, now=early,
+        advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+    )
+    assert result["status"] == "skipped"
+    assert "16:00" in result["message"] and "15:30" in result["message"]
+    assert hk.history_calls == [] and adv.calls == []
+    assert conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"] == 0
+
+
+def test_daily_time_gate_enforces_earliest_when_configured_earlier(conn, settings):
+    add_to_watchlist(conn, "600036.SH")
+    set_setting(conn, "run_time", "09:00")
+    conn.commit()
+    series = series_bars(start="2026-01-05", end="2026-12-31")
+    target = "2026-12-25"
+    hk = FakeHithink({"600036.SH": bars_until(series, target)})
+    adv = FakeAdvisor()
+    blocked = run_daily_job(
+        conn, settings, trade_date=target,
+        now=datetime(2026, 12, 25, 14, 59, tzinfo=CST),
+        advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+    )
+    assert blocked["status"] == "skipped" and "15:10" in blocked["message"]
+    assert hk.history_calls == [] and adv.calls == []
+    assert conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"] == 0
+    later = datetime(2026, 12, 25, 15, 10, tzinfo=CST)
+    allowed = run_daily_job(
+        conn, settings, trade_date=target, now=later,
+        advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+    )
+    assert allowed["status"] == "success"
+
+
+class FailOnSecondAdvisor(FakeAdvisor):
+    def decide(self, stock, bars, position, state, params, news=None):
+        if stock["thscode"] == "600036.SH":
+            self.calls.append(stock["thscode"])
+            raise StrategyError("模拟第二只 AI 故障")
+        return super().decide(stock, bars, position, state, params, news)
+
+
+def test_daily_partial_ai_failure_rolls_back_ai_decisions_and_orders(conn, settings):
+    add_to_watchlist(conn, "000333.SZ")
+    add_to_watchlist(conn, "600036.SH")
+    series = series_bars(start="2026-01-05", end="2026-12-31")
+    target = "2026-12-25"
+    hk = FakeHithink({"000333.SZ": bars_until(series, target), "600036.SH": bars_until(series, target)})
+    adv = FailOnSecondAdvisor({"000333.SZ": {"action": "buy", "quantity": 500}})
+    with pytest.raises(DailyJobError, match="模拟第二只 AI 故障"):
+        run_daily_job(
+            conn, settings, trade_date=target, fetch_news=False, now=NOW,
+            advisor_factory=lambda: adv, hithink_factory=lambda: hk,
+        )
+    assert adv.calls == ["000333.SZ", "600036.SH"]
+    assert adv.closed and hk.closed
+    row = conn.execute("SELECT * FROM runs WHERE run_date = ?", (target,)).fetchone()
+    assert row["status"] == "failed"
+    assert conn.execute("SELECT COUNT(*) AS n FROM decisions WHERE source = 'ai'").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"] == 0

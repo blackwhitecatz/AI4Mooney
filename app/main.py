@@ -7,8 +7,9 @@ import re
 import subprocess
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app import __version__
-from app.config import APP_NAME, APP_VERSION, Settings, load_settings
+from app.config import APP_NAME, APP_VERSION, EARLIEST_DAILY_RUN_TIME, Settings, load_settings
 from app.data.hithink import HithinkClient, HithinkError
 from app.db import (
     connect,
@@ -43,7 +44,7 @@ from app.services import (
     score_candidates,
     search_stocks,
 )
-from app.utils import iso_now
+from app.utils import iso_now, now_cst
 
 log = logging.getLogger("ai4mooney.api")
 
@@ -121,7 +122,10 @@ def _http_error(exc: Exception) -> HTTPException:
 # ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    now_provider: Callable[[], datetime] | None = None,
+) -> FastAPI:
     settings = settings or load_settings()
 
     @asynccontextmanager
@@ -136,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
     app.state.settings = settings
     app.state.job_lock = threading.Lock()
+    app.state.now_provider = now_provider or now_cst
 
     if WEB_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
@@ -378,6 +383,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         run_time = body.run_time.strip()
         if not RUN_TIME_RE.match(run_time):
             raise HTTPException(status_code=400, detail="运行时间格式应为 HH:MM（24 小时制）")
+        if run_time < EARLIEST_DAILY_RUN_TIME:
+            raise HTTPException(
+                status_code=400,
+                detail=f"每日运行时间不得早于 {EARLIEST_DAILY_RUN_TIME}（北京时间收盘后）",
+            )
         set_setting(conn, "run_time", run_time)
         conn.commit()
         return {"ok": True, "run_time": run_time, "note": "修改已保存；已安装的 Windows 计划任务需重新运行 scripts/install_task.ps1 才会采用新时间"}
@@ -391,7 +401,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="每日任务正在运行中，请稍候")
         try:
             try:
-                return run_daily_job(conn, local_settings, force=body.force, sleep_seconds=0.4)
+                return run_daily_job(
+                    conn,
+                    local_settings,
+                    force=body.force,
+                    sleep_seconds=0.4,
+                    now=request.app.state.now_provider(),
+                )
             except DailyJobError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:

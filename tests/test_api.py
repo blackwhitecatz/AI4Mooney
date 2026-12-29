@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.utils import CST
+
+FIXED_NOW = datetime(2026, 12, 29, 15, 30, tzinfo=CST)
 
 
 @pytest.fixture
 def client(settings):
-    app = create_app(settings)
+    app = create_app(settings, now_provider=lambda: FIXED_NOW)
     with TestClient(app) as c:
         yield c
 
@@ -145,9 +150,28 @@ def test_settings_get_and_put(client):
     assert r.status_code == 400 and "HH:MM" in r.json()["detail"]
     assert client.put("/api/settings", json={"run_time": "9:5"}).status_code == 400
     r = client.put("/api/settings", json={"run_time": "09:30"})
-    assert r.status_code == 200 and r.json()["run_time"] == "09:30"
+    assert r.status_code == 400 and "15:10" in r.json()["detail"]
+    assert client.get("/api/settings").json()["run_time"] == "15:10"
+    r = client.put("/api/settings", json={"run_time": "15:30"})
+    assert r.status_code == 200 and r.json()["run_time"] == "15:30"
     assert "install_task.ps1" in r.json()["note"]
-    assert client.get("/api/settings").json()["run_time"] == "09:30"
+    assert client.get("/api/settings").json()["run_time"] == "15:30"
+
+
+def test_run_blocked_before_earliest_time(settings):
+    early = datetime(2026, 12, 29, 14, 39, tzinfo=CST)
+    app = create_app(settings, now_provider=lambda: early)
+    with TestClient(app) as c:
+        assert c.post("/api/watchlist", json={"thscode": "600036"}).status_code == 200
+        r = c.post("/api/run/daily", json={"force": True})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "skipped"
+        assert "未到运行时间" in body["message"]
+        assert "15:10" in body["message"] and "14:39" in body["message"]
+        d = c.get("/api/dashboard").json()
+        assert d["latest_run"] is None
+        assert d["job_running"] is False
 
 
 def test_dashboard_initial_and_run_without_keys(client):

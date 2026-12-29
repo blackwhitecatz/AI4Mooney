@@ -1,6 +1,6 @@
 # Registers (or updates) the AI4Mooney daily Windows scheduled task.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\install_task.ps1
-#        optional: -At "09:30" to change the time (also stored in settings)
+#        optional: -At "15:30" to change the time (also stored in settings; earliest 15:10)
 param(
     [string]$TaskName = "AI4Mooney_Daily",
     [string]$At = ""
@@ -21,6 +21,9 @@ try {
     }
     if ($At -notmatch '^([01]\d|2[0-3]):[0-5]\d$') {
         throw "Invalid time '$At'. Expected HH:MM in 24-hour format."
+    }
+    if ($At -lt "15:10") {
+        throw "Run time '$At' is earlier than 15:10. The daily task cannot run before the A-share close (15:10 Beijing time)."
     }
     & $python "run.py" time $At | Out-Null
     if ($LASTEXITCODE -ne 0) {

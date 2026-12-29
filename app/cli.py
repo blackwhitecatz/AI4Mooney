@@ -7,7 +7,7 @@ import re
 import sys
 from typing import Sequence
 
-from app.config import APP_NAME, APP_VERSION, DEFAULT_RUN_TIME, load_settings
+from app.config import APP_NAME, APP_VERSION, DEFAULT_RUN_TIME, EARLIEST_DAILY_RUN_TIME, load_settings
 from app.db import connect, get_setting, init_db, set_setting
 
 RUN_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -106,6 +106,12 @@ def cmd_time(args: argparse.Namespace) -> int:
         if not RUN_TIME_RE.match(value):
             print("时间格式应为 HH:MM（24 小时制）", file=sys.stderr)
             return 2
+        if value < EARLIEST_DAILY_RUN_TIME:
+            print(
+                f"每日运行时间不得早于 {EARLIEST_DAILY_RUN_TIME}（北京时间收盘后）",
+                file=sys.stderr,
+            )
+            return 2
         set_setting(conn, "run_time", value)
         print(value)
     finally:
@@ -128,7 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_daily = sub.add_parser("daily", help="执行一次每日收盘后任务")
     p_daily.add_argument("--date", default=None, help="指定信号日 YYYY-MM-DD（默认今天，北京时间）")
-    p_daily.add_argument("--force", action="store_true", help="忽略当日已成功标记，强制重跑")
+    p_daily.add_argument(
+        "--force", action="store_true",
+        help="忽略当日已成功标记，强制重跑（当日仍须达到最早运行时间）",
+    )
     p_daily.add_argument("--no-news", action="store_true", help="本次不抓取个股新闻")
     p_daily.set_defaults(func=cmd_daily)
 

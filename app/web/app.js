@@ -278,9 +278,21 @@ function renderDashboard() {
       const chg = item.change_pct;
       const chgCls = chg === null || chg === undefined ? 'muted' : (chg >= 0 ? 'pos' : 'neg');
       const dec = item.latest_decision;
-      const statusTag = item.position
-        ? '<span class="tag holding">持仓 ' + Number(item.position.shares) + ' 股</span>'
-        : '<span class="tag muted-tag">空仓</span>';
+      const pos = item.position;
+      const statusTag = pos ? '' : '<span class="tag muted-tag">空仓</span>';
+      let holdingHtml = '';
+      if (pos) {
+        const pnl = Number(pos.pnl || 0);
+        const pnlCls = pnl > 0 ? 'pos' : (pnl < 0 ? 'neg' : '');
+        const pnlTxt = (pnl > 0 ? '+' : '') + fmtMoney(pnl) + ' (' + fmtPct(pos.pnl_pct, 2) + ')';
+        holdingHtml = '<div class="wl-holding">' +
+          '<span>持仓 <strong>' + Number(pos.shares) + ' 股</strong></span>' +
+          '<span>市值 <strong>' + fmtMoney(pos.market_value) + '</strong></span>' +
+          '<span>仓位 <strong>' + fmtPct(pos.weight, 1, false) + '</strong></span>' +
+          '<span>成本 <strong>' + fmtPrice(pos.avg_cost) + '</strong></span>' +
+          '<span class="' + pnlCls + '">浮动盈亏 <strong>' + pnlTxt + '</strong></span>' +
+        '</div>';
+      }
       const decTag = dec
         ? '<span class="tag act-' + esc(dec.action) + '">' + esc(ACTION_LABEL[dec.action] || dec.action) +
           (dec.quantity ? ' ' + Number(dec.quantity) + '股' : '') + '</span>'
@@ -295,6 +307,7 @@ function renderDashboard() {
             '<span class="' + chgCls + '">' + (chg === null || chg === undefined ? '—' : fmtPct(chg, 2)) + '</span></div>' +
         '</div>' +
         '<div class="wl-tags">' + scoreChip + statusTag + decTag + '</div>' +
+        holdingHtml +
       '</div>';
     }).join('');
   }
@@ -675,6 +688,10 @@ async function saveRunTime() {
   const val = inp.value;
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
     toast('请选择有效的时间（HH:MM）', 'error');
+    return;
+  }
+  if (val < '15:10') {
+    toast('每日运行时间不得早于 15:10（北京时间收盘后）', 'error');
     return;
   }
   try {

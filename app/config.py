@@ -12,6 +12,7 @@ load_dotenv(BASE_DIR / ".env")
 
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_RUN_TIME = "15:10"
+EARLIEST_DAILY_RUN_TIME = "15:10"  # Beijing time, after the A-share close
 APP_NAME = "AI4Mooney"
 APP_VERSION = "0.1.0"
 

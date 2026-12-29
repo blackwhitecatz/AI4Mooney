@@ -262,6 +262,20 @@ button, input { font-family: inherit; }
 .wl-price strong { font-size: 17px; font-variant-numeric: tabular-nums; }
 .wl-price span { display: block; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .wl-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wl-holding {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(36, 87, 245, 0.045);
+  font-size: 12px;
+  color: var(--muted);
+}
+.wl-holding span { white-space: nowrap; }
+.wl-holding strong { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.wl-holding .pos strong { color: var(--up); }
+.wl-holding .neg strong { color: var(--down); }
 
 /* ---------- decisions ---------- */
 .decisions { max-height: 440px; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 10px; }

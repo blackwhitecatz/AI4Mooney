@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light" />
   <title>AI4Mooney · AI 虚拟盘做T实验室</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=20261229" />
   <script defer src="/static/vendor/echarts.min.js"></script>
-  <script defer src="/static/app.js"></script>
+  <script defer src="/static/app.js?v=20261229"></script>
 </head>
 <body>
   <div id="app">
@@ -147,8 +147,8 @@
           <div class="divider"></div>
           <div class="time-row">
             <div class="field">
-              <label for="run-time-input">每日运行时间（工作日）</label>
-              <input id="run-time-input" type="time" />
+              <label for="run-time-input">每日运行时间（工作日，最早 15:10）</label>
+              <input id="run-time-input" type="time" min="15:10" />
             </div>
             <button id="btn-save-time" class="btn small" type="button">保存时间</button>
           </div>

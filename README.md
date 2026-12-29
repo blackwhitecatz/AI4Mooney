@@ -43,13 +43,13 @@ AI4Mooney 是一个**本地运行、轻量、可复现**的 AI 炒股实验项�
 | **AI 给建议，规则守底线** | DeepSeek 负责综合判断；仓位、现金、回撤、止损止盈等由确定性代码强制检查 |
 | **本地优先、轻量** | Python + FastAPI + SQLite + 原生前端，单进程、低资源占用、数据可随时导出 |
 | **可审计** | 每条 AI 决策保存输入摘要、原始输出、模型与 Prompt 版本；每笔模拟成交对应订单与流水 |
-| **每天只跑一次** | 盘后任务默认 15:10 运行，几秒钟到十几秒完成；不需要常驻守护进程 |
+| **每天只跑一次** | 盘后任务最早 15:10（北京时间）运行，当日盘中重复点击/强制触发也会被跳过；几秒钟到十几秒完成，不需要常驻守护进程 |
 
 **不做什么**：不做全板块扫描、不做高频/日内、不做自动实盘、不保证盈利、不提供投资顾问服务。
 
 ## 每日工作流
 
-每个交易日收盘后（默认 **15:10，北京时间**）执行一次 `daily` 任务：
+每个交易日收盘后（**最早 15:10，北京时间**；默认也是 15:10）执行一次 `daily` 任务：
 
 ```mermaid
 flowchart LR
@@ -67,6 +67,7 @@ flowchart LR
 - **D 日盘后**：AI 看到的是截至 D 日收盘的数据，产生的订单是 **D+1 日开盘** 挂单。
 - **D+1 日开盘**：系统用 D+1 日开盘价（买加 / 卖减 0.05% 滑点）撮合 D 日及更早的挂单；随后再做 D+1 日收盘后的决策。
 - 因此不会出现「收盘后按当天收盘价成交」的偷价，也自然满足 A 股 **T+1**：当天买入的持仓不可能在当天开出卖单。
+- 当天 **15:10 之前**不会运行每日任务（无论来自计划任务、网页按钮还是 `--force`），避免盘中未收盘行情与新闻导致同一天决策不一致；此时返回 `skipped`，不写入决策或订单。
 
 ## 快速开始
 
@@ -115,10 +116,10 @@ DEEPSEEK_MODEL=deepseek-flash
 
 ```powershell
 run.py                     # 启动 Web 服务
-run.py daily               # 立即执行一次收盘后任务（默认今天，北京时间）
+run.py daily               # 立即执行一次收盘后任务（默认今天，北京时间；15:10 前会跳过）
 run.py daily --date 2026-12-25 --force --no-news
 run.py status              # 查看观察池、模型、密钥是否已配置、最近一次运行
-run.py time 15:10          # 查看/设置每日运行时间
+run.py time 15:10          # 查看/设置每日运行时间（不得早于 15:10）
 run.py init                # 仅初始化数据库
 ```
 
@@ -154,8 +155,8 @@ Windows 计划任务（周一至周五）：
 # 默认读取网页/数据库里设置的运行时间（初始 15:10）
 powershell -ExecutionPolicy Bypass -File scripts\install_task.ps1
 
-# 也可以直接指定时间（会同时写入设置）
-powershell -ExecutionPolicy Bypass -File scripts\install_task.ps1 -At "09:30"
+# 也可以直接指定时间（会同时写入设置；最早 15:10）
+powershell -ExecutionPolicy Bypass -File scripts\install_task.ps1 -At "15:30"
 
 # 删除任务
 powershell -ExecutionPolicy Bypass -File scripts\uninstall_task.ps1
@@ -166,6 +167,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_task.ps1
 - 页面修改运行时间后，重新执行一次 `install_task.ps1` 即可同步（不带 `-At` 会读取当前设置）。
 - 任务在 **Windows 本地时区** 执行；项目内部按北京时间（UTC+8）判断交易日。若你的电脑不在东八区，请自行换算。
 - **非交易日或行情尚未更新** 时任务会返回 `skipped` 并记录，不会生成决策或订单；同一交易日成功执行后再次触发也会跳过（除非 `--force` 或网页强制）。
+- **最早运行时间**：每日任务在当天北京时间 **15:10** 之前一律跳过（即使网页/数据库里配置了更早时间，也只按不早于 15:10 执行；`--force` 同样不能绕过）；因此不会用盘中半截行情生成决策。网页和 `run.py time` 也不允许把时间设到 15:10 之前。补跑历史日期不受当日门槛限制。
 - 机器休眠/关机时错过的运行不会自动补跑；下次成功运行时只按当日数据决策。
 - Linux/macOS 可用 cron：`10 15 * * 1-5 cd /path/to/AI4Mooney && .venv/bin/python run.py daily >> logs/daily.log 2>&1`（请按需换算时区）。
 
@@ -237,7 +239,9 @@ Prompt 要求模型**只输出 JSON**：
 }
 ```
 
-系统对模型输出做规范化（兼容中文动作词、夹带代码块等容错），并保存 `raw_response`、`input_json` 与 Prompt 版本号（当前 `v0.1`），可在页面的决策详情中审计。
+系统对模型输出做规范化（兼容中文动作词、夹带代码块等容错）；若输出被截断、不是合法 JSON 或不符合字段要求，会自动带上纠错提示重试（默认额外重试 2 次），仍不合格才让本次任务失败。每次任务会保存 `raw_response`、`input_json` 与 Prompt 版本号（当前 `v0.1`），可在页面的决策详情中审计。
+
+如果某一只股票的 AI 调用最终失败，当天本次运行新增的 AI 决策与待成交挂单会全部回滚（已撮合的成交、持仓、现金流水保留），`runs` 记为 `failed`；修复后可重新运行当天任务。
 
 ### 确定性规则兜底
 
@@ -258,7 +262,7 @@ AI 的建议不会直接变成订单，必须经过 `app/risk.py`：
 单页应用（`app/web/index.html` + `style.css` + `app.js`），无 Node 构建步骤，本地加载 ECharts 5.6.0 绘制图表：
 
 - **总览**：总权益、现金、总盈亏、当前回撤；最近任务状态与运行按钮；
-- **观察池**：当前 1–5 只标的、现价、日涨跌、做 T 评分、持仓；
+- **观察池**：当前 1–5 只标的、现价、日涨跌、做 T 评分；有持仓时显示股数、持仓市值、仓位占比、成本价与浮动盈亏；
 - **今日 AI 决策**：买/卖/持有、理由、置信度、风控说明；点击查看完整详情（输入摘要、原始输出、创建订单）；
 - **K 线图**：观察池任一只股票的日 K 与成交量（ECharts，可选 90/180/365 日）；
 - **净值曲线**：每次每日任务保存的权益快照；
@@ -324,14 +328,14 @@ AI4Mooney/
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试覆盖 59 个用例，涵盖：
+当前测试覆盖 66 个用例，涵盖：
 
 - 做 T 评分：指标计算、权重加和、边界与等级、不同趋势/波动路径对比；
 - 风控：买入限额、整手、现金留存、回撤禁买、卖单裁剪、止损止盈条件；
 - 虚拟撮合：T+1 守卫、涨停拒买、跌停拒卖、费用（佣金最低 5 元/印花税/过户费）、零股清仓、资金不足、盯市与回撤快照；
-- 策略：模型输出规范化、Prompt 输入精简、坏 JSON/空 Key 报错、Mock DeepSeek 调用；
+- 策略：模型输出规范化、Prompt 输入精简、坏 JSON/空 Key 报错、截断 JSON 重试后成功、Mock DeepSeek 调用；
 - 服务：默认种子、代码归一化、板块候选、观察池增删与持仓/挂单保护、搜索、评分缓存；
-- 每日任务：4 个交易日的完整链路（AI 买入 → 次日开盘成交 → 跌超止损 → 次日开盘卖出）、非交易日跳过、AI 失败回滚状态、空观察池、缺 Key；
+- 每日任务：4 个交易日的完整链路（AI 买入 → 次日开盘成交 → 跌超止损 → 次日开盘卖出）、非交易日跳过、AI 部分失败时回滚本次 AI 决策/挂单、当日 15:10 前与配置早于 15:10 时的运行门槛、空观察池、缺 Key；
 - API：FastAPI TestClient 路由、参数校验、无状态服务（所有数据落 SQLite）、导出。
 
 测试不需要真实 API Key，使用 `tests/helpers.py` 中的确定性 Fake 客户端。**真实联调**需要你配置 Hithink 与 DeepSeek Key。
@@ -344,7 +348,7 @@ AI4Mooney/
   - `GET /api/meta/tickers/search`（远程证券搜索）
   - `GET /api/news/stock/timeline-list`（观察池个股新闻，最多 5 条）
   - 认证方式：请求头 `X-api-key: $HITHINK_FINANCE_API_KEY`
-- **大模型**：DeepSeek 官方 API，默认模型 `deepseek-flash`（OpenAI 兼容 `/chat/completions`，`response_format=json_object`，temperature 0.2，max_tokens 800）。
+- **大模型**：DeepSeek 官方 API，默认模型 `deepseek-flash`（OpenAI 兼容 `/chat/completions`，`response_format=json_object`，temperature 0.2，max_tokens 1024；输出不可解析或截断时自动纠错重试）。
 - **图表**：[Apache ECharts 5.6.0](https://echarts.apache.org/)（本地 vendored，MIT 许可）。
 
 本项目与同花顺、DeepSeek 无隶属或合作关系；使用第三方 API 需遵守其各自条款与配额限制。

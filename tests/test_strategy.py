@@ -123,7 +123,7 @@ def test_advisor_decide_parses_model_content():
 
 def test_advisor_decide_invalid_json_raises():
     bars = make_bars(300, end="2026-12-25")
-    advisor = DeepSeekAdvisor("test-key")
+    advisor = DeepSeekAdvisor("test-key", output_retries=0, retry_delay=0.0)
     advisor._chat = lambda messages: "这不是 JSON"  # type: ignore[method-assign]
     try:
         with pytest.raises(StrategyError, match="无法解析"):
@@ -137,3 +137,35 @@ def test_advisor_decide_invalid_json_raises():
             )
     finally:
         advisor.close()
+
+
+def test_advisor_retries_truncated_json_then_succeeds():
+    bars = make_bars(300, end="2026-12-25")
+    advisor = DeepSeekAdvisor("test-key", output_retries=2, retry_delay=0.0)
+    responses = iter([
+        '{"action": "',
+        '{"action": "hold", "quantity": 0, "confidence": 0.5, "reason": "重试成功", "invalidation": "无"}',
+    ])
+    captured: list[list[dict[str, str]]] = []
+
+    def fake_chat(messages):
+        captured.append([dict(m) for m in messages])
+        return next(responses)
+
+    advisor._chat = fake_chat  # type: ignore[method-assign]
+    try:
+        decision = advisor.decide(
+            {"thscode": "600036.SH", "name": "招商银行", "sector": "银行"},
+            bars, None,
+            {"cash": 200000.0, "total_equity": 200000.0, "drawdown": 0.0, "risk_off": False},
+            {"max_position_pct": 0.35, "max_trade_pct": 0.2, "min_cash_pct": 0.1,
+             "max_drawdown_pct": 0.15, "stop_loss_pct": 0.1, "take_profit_pct": 0.3},
+            [],
+        )
+    finally:
+        advisor.close()
+    assert decision["action"] == "hold" and decision["reason"] == "重试成功"
+    assert len(captured) == 2
+    assert captured[1][-1]["role"] == "user"
+    assert "完整" in captured[1][-1]["content"]
+    assert decision["raw_response"].startswith('{"action": "hold"')
