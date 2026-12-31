@@ -44,6 +44,7 @@ AI4Mooney 是一个**本地运行、轻量、可复现**的 AI 炒股实验项�
 | **本地优先、轻量** | Python + FastAPI + SQLite + 原生前端，单进程、低资源占用、数据可随时导出 |
 | **可审计** | 每条 AI 决策保存输入摘要、原始输出、模型与 Prompt 版本；每笔模拟成交对应订单与流水 |
 | **每天只跑一次** | 盘后任务最早 15:10（北京时间）运行，当日盘中重复点击/强制触发也会被跳过；几秒钟到十几秒完成，不需要常驻守护进程 |
+| **行情复盘图** | 点击观察池个股可看 30 / 90 / 180 / 365 日日K线；K 线买卖点开关可按成交记录标注 B（买入）与 S（卖出） |
 
 **不做什么**：不做全板块扫描、不做高频/日内、不做自动实盘、不保证盈利、不提供投资顾问服务。
 
@@ -282,7 +283,7 @@ AI 的建议不会直接变成订单，必须经过 `app/risk.py`：
 | POST | `/api/watchlist` | 加入观察池（1–5 只） |
 | DELETE | `/api/watchlist/{thscode}` | 移除观察池（持仓/挂单保护） |
 | GET | `/api/stocks/search?q=` | 搜索代码/名称 |
-| GET | `/api/stocks/{thscode}/history?limit=180` | 日线历史（给 K 线图） |
+| GET | `/api/stocks/{thscode}/history?limit=180` | 日线历史与该股成交记录（给 K 线图和 B/S 买卖点标注） |
 | GET | `/api/dashboard` | 总览：账户、持仓、决策、订单、成交、净值、任务状态 |
 | GET | `/api/decisions` · `/api/decisions/{id}` | 决策列表 / 详情 |
 | GET | `/api/orders` · `/api/trades` · `/api/equity` | 订单、成交、净值记录 |

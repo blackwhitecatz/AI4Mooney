@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light" />
   <title>AI4Mooney · AI 虚拟盘做T实验室</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261229" />
+  <link rel="stylesheet" href="/static/style.css?v=20261231" />
   <script defer src="/static/vendor/echarts.min.js"></script>
-  <script defer src="/static/app.js?v=20261229"></script>
+  <script defer src="/static/app.js?v=20261231"></script>
 </head>
 <body>
   <div id="app">
@@ -79,10 +79,18 @@
         <div class="card">
           <div class="card-head">
             <h2 id="kline-title">行情</h2>
-            <div class="chart-controls" id="chart-days">
-              <button type="button" data-days="90">90日</button>
-              <button type="button" data-days="180" class="active">180日</button>
-              <button type="button" data-days="365">365日</button>
+            <div class="chart-toolbar">
+              <div class="chart-controls" id="chart-days">
+                <button type="button" data-days="30">30日</button>
+                <button type="button" data-days="90">90日</button>
+                <button type="button" data-days="180" class="active">180日</button>
+                <button type="button" data-days="365">365日</button>
+              </div>
+              <label class="chart-toggle" for="toggle-trades" title="在K线上标出该股已成交的买入(B)与卖出(S)">
+                <input id="toggle-trades" type="checkbox" checked />
+                <span class="switch" aria-hidden="true"></span>
+                <span>买卖点</span>
+              </label>
             </div>
           </div>
           <div id="kline" class="chart kline"></div>

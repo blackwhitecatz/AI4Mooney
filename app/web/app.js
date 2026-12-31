@@ -24,6 +24,9 @@ const state = {
   searchResults: [],
   selectedStock: null,
   chartDays: 180,
+  showTradeMarkers: true,
+  klineBars: [],
+  klineTrades: [],
   onboardMode: 'guide',
   onboardTab: 'idea',
   selectedSectors: new Set(),
@@ -415,12 +418,20 @@ async function loadHistory() {
     const data = await api('/api/stocks/' + encodeURIComponent(code) + '/history?limit=' + state.chartDays);
     if (token !== state.historyToken) return;
     if (!data.bars || !data.bars.length) {
+      state.klineBars = [];
+      state.klineTrades = [];
       showKlineEmpty('暂无行情数据：运行一次评分或每日任务后生成');
       return;
     }
+    state.klineBars = data.bars;
+    state.klineTrades = Array.isArray(data.trades) ? data.trades : [];
     renderKline(data.bars);
   } catch (e) {
-    if (token === state.historyToken) showKlineEmpty('行情加载失败：' + e.message);
+    if (token === state.historyToken) {
+      state.klineBars = [];
+      state.klineTrades = [];
+      showKlineEmpty('行情加载失败：' + e.message);
+    }
   }
 }
 
@@ -459,6 +470,38 @@ function renderKline(bars) {
     itemStyle: { color: Number(b.close) >= Number(b.open) ? 'rgba(217,65,65,.55)' : 'rgba(15,153,110,.55)' },
   }));
   const startPct = bars.length > 120 ? 100 - (120 / bars.length) * 100 : 0;
+  const trades = Array.isArray(state.klineTrades) ? state.klineTrades : [];
+  const dateIndex = new Map(dates.map((d, i) => [d, i]));
+  const tradesByDate = new Map();
+  trades.forEach((t) => {
+    if (!t || !dateIndex.has(t.trade_date)) return;
+    const list = tradesByDate.get(t.trade_date) || [];
+    list.push(t);
+    tradesByDate.set(t.trade_date, list);
+  });
+  const markerData = [];
+  if (state.showTradeMarkers) {
+    const seen = new Set();
+    trades.forEach((t) => {
+      if (!t || !dateIndex.has(t.trade_date)) return;
+      const side = String(t.side || '').toLowerCase();
+      const idx = dateIndex.get(t.trade_date);
+      const bar = bars[idx];
+      if ((side !== 'buy' && side !== 'sell') || !bar || !(Number(t.quantity) > 0)) return;
+      const key = t.trade_date + '|' + side;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const isBuy = side === 'buy';
+      const price = Number(isBuy ? bar.low : bar.high);
+      if (!Number.isFinite(price)) return;
+      markerData.push({
+        value: [idx, price],
+        symbolOffset: [0, isBuy ? 16 : -16],
+        itemStyle: { color: isBuy ? '#d94141' : '#109868', borderColor: '#ffffff', borderWidth: 2 },
+        label: { show: true, position: 'inside', formatter: isBuy ? 'B' : 'S', color: '#ffffff', fontWeight: 700, fontSize: 11 },
+      });
+    });
+  }
 
   const option = {
     animation: false,
@@ -483,15 +526,26 @@ function renderKline(bars) {
       textStyle: { color: '#e2e8f0', fontSize: 12 },
       formatter: (params) => {
         if (!params || !params.length) return '';
-        const idx = params[0].dataIndex;
+        const priceParam = params.find((p) => p.seriesName === '日K') || params[0];
+        const idx = priceParam.dataIndex;
         const b = bars[idx];
         if (!b) return '';
         const prev = idx > 0 ? Number(bars[idx - 1].close) : Number(b.open);
         const chg = prev ? (Number(b.close) / prev - 1) * 100 : 0;
-        return '<div style="font-weight:600;margin-bottom:4px">' + esc(b.trade_date) + '</div>' +
+        let html = '<div style="font-weight:600;margin-bottom:4px">' + esc(b.trade_date) + '</div>' +
           '<div>开盘 ' + Number(b.open).toFixed(2) + '　收盘 ' + Number(b.close).toFixed(2) + '</div>' +
           '<div>最高 ' + Number(b.high).toFixed(2) + '　最低 ' + Number(b.low).toFixed(2) + '</div>' +
           '<div>涨跌 ' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%　成交量 ' + Number(b.volume).toLocaleString('zh-CN') + '</div>';
+        if (state.showTradeMarkers) {
+          const dayTrades = tradesByDate.get(b.trade_date) || [];
+          html += dayTrades.map((t) => {
+            const isBuy = String(t.side || '').toLowerCase() === 'buy';
+            return '<div style="margin-top:2px;color:' + (isBuy ? '#fca5a5' : '#6ee7b7') + '">' +
+              (isBuy ? 'B 买入' : 'S 卖出') + ' ' + Number(t.quantity || 0).toLocaleString('zh-CN') + '股 @ ' +
+              Number(t.price || 0).toFixed(2) + '</div>';
+          }).join('');
+        }
+        return html;
       },
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
@@ -548,7 +602,17 @@ function renderKline(bars) {
       { name: 'MA20', type: 'line', data: ma(20), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#2457f5' }, itemStyle: { color: '#2457f5' } },
       { name: 'MA60', type: 'line', data: ma(60), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#8b5cf6' }, itemStyle: { color: '#8b5cf6' } },
       { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: volumes, barWidth: '55%' },
-    ],
+    ].concat(markerData.length ? [{
+      name: '买卖点',
+      type: 'scatter',
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      clip: false,
+      z: 10,
+      symbol: 'circle',
+      symbolSize: 22,
+      data: markerData,
+    }] : []),
   };
   state.klineChart.setOption(option, true);
 }
@@ -1067,6 +1131,15 @@ function bindEvents() {
     $$('#chart-days button').forEach((x) => x.classList.toggle('active', x === b));
     loadHistory();
   });
+
+  const tradeToggle = $('#toggle-trades');
+  if (tradeToggle) {
+    tradeToggle.checked = state.showTradeMarkers;
+    tradeToggle.addEventListener('change', () => {
+      state.showTradeMarkers = tradeToggle.checked;
+      if (state.klineBars && state.klineBars.length) renderKline(state.klineBars);
+    });
+  }
 
   $('#risk-form').addEventListener('submit', saveRisk);
   $('#btn-save-time').addEventListener('click', saveRunTime);

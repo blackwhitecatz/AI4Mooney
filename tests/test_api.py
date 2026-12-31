@@ -26,7 +26,10 @@ def test_health_index_and_static(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "AI4Mooney" in r.text and "/static/app.js" in r.text
-    assert client.get("/static/app.js").status_code == 200
+    assert 'data-days="30"' in r.text and 'id="toggle-trades"' in r.text
+    js = client.get("/static/app.js")
+    assert js.status_code == 200
+    assert "showTradeMarkers" in js.text and "买卖点" in js.text
     assert client.get("/static/style.css").status_code == 200
     assert client.get("/static/vendor/echarts.min.js").status_code == 200
 
@@ -86,7 +89,8 @@ def test_watchlist_crud_and_limits(client):
 def test_history_validation_and_rows(client, settings):
     from app.db import connect
 
-    assert client.get("/api/stocks/600036/history").json()["bars"] == []
+    empty_history = client.get("/api/stocks/600036/history").json()
+    assert empty_history["bars"] == [] and empty_history["trades"] == []
     r = client.get("/api/stocks/600036/history", params={"limit": 10})
     assert r.status_code == 422
     assert client.get("/api/stocks/abc/history").status_code == 400
@@ -101,6 +105,18 @@ def test_history_validation_and_rows(client, settings):
             "VALUES ('600036.SH', ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
+        conn.execute(
+            "INSERT INTO trades(order_id, account_id, thscode, side, trade_date, quantity, price, "
+            "gross_amount, fee, net_amount, realized_pnl, created_at) "
+            "VALUES (1, 1, '600036.SH', 'buy', '2026-12-25', 200, 10.6, 2120.0, 5.0, -2125.0, 0.0, "
+            "'2026-12-25T09:30:00+08:00')"
+        )
+        conn.execute(
+            "INSERT INTO trades(order_id, account_id, thscode, side, trade_date, quantity, price, "
+            "gross_amount, fee, net_amount, realized_pnl, created_at) "
+            "VALUES (2, 1, '000333.SZ', 'sell', '2026-12-25', 100, 90.0, 9000.0, 5.0, 8995.0, 10.0, "
+            "'2026-12-25T09:30:00+08:00')"
+        )
         conn.commit()
     finally:
         conn.close()
@@ -110,6 +126,10 @@ def test_history_validation_and_rows(client, settings):
     assert data["thscode"] == "600036.SH" and data["name"] == "招商银行"
     assert [b["trade_date"] for b in data["bars"]] == ["2026-12-24", "2026-12-25"]
     assert data["bars"][-1]["close"] == 10.6
+    assert data["trades"] == [{
+        "id": 1, "order_id": 1, "side": "buy", "trade_date": "2026-12-25",
+        "quantity": 200, "price": 10.6, "fee": 5.0, "realized_pnl": 0.0,
+    }]
 
 
 def test_risk_get_and_put_validation(client):

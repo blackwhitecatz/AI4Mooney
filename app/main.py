@@ -244,11 +244,21 @@ def create_app(
             (code, limit),
         ).fetchall()
         bars = list(reversed(rows_to_dicts(rows)))
+        trade_rows = conn.execute(
+            "SELECT id, order_id, side, trade_date, quantity, price, fee, realized_pnl "
+            "FROM trades WHERE thscode = ? ORDER BY trade_date, id",
+            (code,),
+        ).fetchall()
         name_row = conn.execute(
             "SELECT name FROM stocks WHERE thscode = ? UNION ALL SELECT name FROM sector_candidates WHERE thscode = ? LIMIT 1",
             (code, code),
         ).fetchone()
-        return {"thscode": code, "name": name_row["name"] if name_row else code, "bars": bars}
+        return {
+            "thscode": code,
+            "name": name_row["name"] if name_row else code,
+            "bars": bars,
+            "trades": rows_to_dicts(trade_rows),
+        }
 
     # -- dashboard / records -------------------------------------------------
     @app.get("/api/dashboard")
